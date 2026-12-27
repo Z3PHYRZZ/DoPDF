@@ -110,3 +110,10 @@ Deploy to Vercel, run real-file smoke test in browser, then Phase 2.
 - Validation follows: `.rtf`/`.odt`/`.odp`/`.ppt`/`.ptt` classify as office input, OLE2 and `{\rtf` magic bytes are recognised, and ODF packages are accepted when they carry `content.xml` instead of an OOXML main part.
 - Tests: 4 new cases in `src/lib/office/office.test.ts` (mono bold/italic, RTF document, ODT document, new extension mapping); suite 55/55 in that file.
 - Audit on 23 real documents/decks: bold words now match source bold (remaining diffs are intentional: disclosure text and injected table headers), images no longer drop without disclosure.
+
+## 2026-12-27 — ODF automatic styles; RTF/PPT silent-loss fixes
+- **ODT/ODP keep formatting now.** New `src/lib/office/odf.ts` parses automatic + named styles (content.xml and styles.xml, parent inheritance), page layouts and master pages: headings, styled runs, lists, tables, images, header/footer with page numbers, page breaks (ODT); positioned shapes/fills, backgrounds, slide size, page-number fields (ODP). Hidden slides/text excluded and counted; unreproduced charts/images/animations disclosed with counted warnings.
+- **RTF**: `\pict` images embed (was unreachable), `\uN` fallback no longer corrupts accented text (café), `\pagebb`, header/footer rendered with real page numbers, tables with cell widths/shading, colour and mono/serif fonts, list markers.
+- **Legacy .ppt** always discloses text-only flattening; **.ods** rejected clearly instead of silently dumping cells; empty RTF warns.
+- Fixed `wrapRuns` prefixing 4 spaces to every monospace word token.
+- Verified on LibreOffice-generated fixtures vs LibreOffice reference: master.odt/master.rtf 3 pages Letter, deck.odp 3 pages 16:9, deck.ppt 3 pages with disclosure. Tests 338/338 (29 files), typecheck + build clean.
