@@ -1,6 +1,15 @@
 import { PDFDocument } from '../pdf'
 import { docxToPdf } from './docx'
-import { looseToPdf, readLegacyPpt, readOdf, readRtf, type LooseKind } from './loose'
+import {
+  PPT_TEXT_ONLY_WARNING,
+  RTF_LAYOUT_WARNING,
+  looseToPdf,
+  pptToBlocks,
+  readLegacyPpt,
+  readRtfDocument,
+  type LooseKind,
+} from './loose'
+import { odpToPdf, odtToPdf } from './odf'
 import { openOoxml, sniffOfficeKind } from './ooxml'
 import { pptxToPdf } from './pptx'
 import { setOutline } from './render'
@@ -38,8 +47,9 @@ const EXTENSION_KINDS: Record<string, OfficeKind> = {
   xltx: 'xlsx',
   xltm: 'xlsx',
   xlsb: 'xlsx',
-  // Flattened through the loose readers: text, headings and pictures
-  // survive; Office's layout engine is still not reproduced.
+  // Flattened through the loose readers: text, headings, tables and
+  // pictures survive; exact layout is simplified and disclosed in the
+  // result warnings (legacy .ppt is text-only).
   rtf: 'rtf',
   odt: 'odt',
   odp: 'odp',
@@ -60,6 +70,9 @@ export function officeKind(fileName: string): OfficeKind | null {
  * it is; content wins over the name.
  */
 export async function sniffOffice(bytes: Uint8Array, fileName?: string): Promise<OfficeKind | null> {
+  // RTF is plain text with a magic header; a renamed .rtf converts as
+  // what it is instead of failing inside the DOCX reader.
+  if (bytes.length >= 5 && String.fromCharCode(...bytes.slice(0, 5)) === '{\\rtf') return 'rtf'
   try {
     const zip = await openOoxml(bytes)
     const sniffed = await sniffOfficeKind(zip)
@@ -68,11 +81,26 @@ export async function sniffOffice(bytes: Uint8Array, fileName?: string): Promise
     if (zip.file('content.xml')) {
       const mime = await zip.file('mimetype')?.async('string')
       if (mime?.includes('opendocument.presentation')) return 'odp'
-      if (mime?.includes('opendocument.text') || mime?.includes('opendocument.spreadsheet')) return 'odt'
+      if (mime?.includes('opendocument.text')) return 'odt'
+      if (mime?.includes('opendocument.spreadsheet')) {
+        // A spreadsheet is not a text document: dumping its cells as
+        // paragraphs with no warning was worse than refusing clearly.
+        throw new Error(
+          'OpenDocument spreadsheets (.ods) are not supported yet — open the file in LibreOffice or Excel, save it as .xlsx, and try again.',
+        )
+      }
+      if (mime?.includes('opendocument.')) {
+        throw new Error(
+          'This OpenDocument file type is not supported — only text (.odt) and presentation (.odp) files convert. Save it as .docx or .pptx and try again.',
+        )
+      }
     }
-  } catch {
-    // Not a zip at all: fall through to the extension so the converter
-    // produces its usual clear error.
+  } catch (error) {
+    // Unsupported-ODF refusals above are deliberate; anything else
+    // means "not a zip", so fall through to the extension and let the
+    // converter produce its usual clear error.
+    if (error instanceof Error && error.message.startsWith('OpenDocument')) throw error
+    if (error instanceof Error && error.message.startsWith('This OpenDocument')) throw error
   }
   return fileName ? officeKind(fileName) : null
 }
@@ -87,24 +115,22 @@ export async function convertOffice(
   if (kind === 'docx') return await docxToPdf(bytes)
   if (kind === 'pptx') return await pptxToPdf(bytes)
   if (kind === 'xlsx') return await xlsxToPdf(bytes)
-  if (kind === 'rtf') return await looseToPdf(readRtf(bytes), {})
-  if (kind === 'odt' || kind === 'odp') {
-    return await looseToPdf(await readOdf(bytes), { slideMode: kind === 'odp' })
+  if (kind === 'rtf') {
+    const doc = readRtfDocument(bytes)
+    return await looseToPdf(doc.blocks, {
+      header: doc.header,
+      footer: doc.footer,
+      page: doc.pageSetup,
+      excludedHidden: doc.excludedHidden,
+      warnings: [RTF_LAYOUT_WARNING, ...doc.warnings],
+    })
   }
-  return await looseToPdf(
-    readLegacyPpt(bytes).flatMap((slide, i) => [
-      ...(i ? [{ kind: 'pageBreak' as const }] : []),
-      ...slide
-        .join('\n')
-        .split('\n')
-        .filter((line) => line.trim())
-        .map((line) => ({
-          kind: 'para' as const,
-          runs: [{ text: line.trim(), size: line === slide[0] ? 22 : 14, bold: line === slide[0] }],
-        })),
-    ]),
-    { slideMode: true },
-  )
+  if (kind === 'odt') return await odtToPdf(bytes)
+  if (kind === 'odp') return await odpToPdf(bytes)
+  return await looseToPdf(pptToBlocks(readLegacyPpt(bytes)), {
+    slideMode: true,
+    warnings: [PPT_TEXT_ONLY_WARNING],
+  })
 }
 
 /** Sniff-then-convert: the entry point the tool uses. */
@@ -115,7 +141,7 @@ export async function convertOfficeBytes(
   const kind = await sniffOffice(bytes, fileName)
   if (!kind) {
     throw new Error(
-      'only Word (.docx/.docm/.dotx/.rtf/.odt), PowerPoint (.pptx/.pptm/.ppt/.odp) and Excel (.xlsx/.xlsm) files are supported.',
+      'only Word (.docx/.docm/.dotx/.rtf/.odt), PowerPoint (.pptx/.pptm/.ppt/.odp) and Excel (.xlsx/.xlsm) files are supported — OpenDocument spreadsheets (.ods) are not.',
     )
   }
   return { ...(await convertOffice(kind, bytes)), kind }
@@ -178,6 +204,11 @@ const WARNING_RULES: WarningRule[] = [
     pattern: /^(\d+) chart\/SmartArt\/objects? not reproduced$/,
     severity: 3,
     render: (n) => `${plural(n, 'chart/SmartArt/object')} not reproduced`,
+  },
+  {
+    pattern: /^(\d+) floating shapes?\/text box(?:es)? not reproduced$/,
+    severity: 3,
+    render: (n) => `${plural(n, 'floating shape')}/text box${n === 1 ? '' : 'es'} not reproduced`,
   },
   {
     pattern: /^(\d+) embedded objects? not reproduced$/,

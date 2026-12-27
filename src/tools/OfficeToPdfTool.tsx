@@ -116,8 +116,11 @@ export default function OfficeToPdfTool() {
             Convert {files.length || ''} file{files.length === 1 ? '' : 's'} to PDF
           </Button>
           <p className="text-xs text-slate">
-            Use One combined PDF to keep the drop order. Complex Office layouts are rebuilt from the file
-            contents and may look simpler than in Word or PowerPoint.
+            Use One combined PDF to keep the drop order. Word, Excel and PowerPoint (.docx/.xlsx/.pptx)
+            keep the most formatting; OpenDocument (.odt/.odp) keeps formatting with complex layout
+            simplified; RTF keeps text, headings, tables and pictures with exact layout simplified;
+            legacy PowerPoint (.ppt) is text-only — shapes, images and backgrounds are not reproduced.
+            Anything dropped is named in the result.
           </p>
         </div>
       )}

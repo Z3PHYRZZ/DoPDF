@@ -376,7 +376,6 @@ export function wrapRuns(
     const anchor = run.anchor
     const opacity = run.opacity
     const highlight = run.highlight
-    const indent = run.mono ? '    ' : ''
 
     const chunks = text.split('\n')
     chunks.forEach((chunk, chunkIndex) => {
@@ -395,7 +394,7 @@ export function wrapRuns(
           }
           continue
         }
-        const wordText = indent + token
+        const wordText = token
         let wordWidth = font.widthOfTextAtSize(wordText, size)
         if (line.width + wordWidth <= limit) {
           appendPiece(line, { text: wordText, font, size, color, underline, strike, dy, link, anchor, opacity, highlight, width: wordWidth })
