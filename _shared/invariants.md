@@ -65,3 +65,4 @@ Group pdf.js runs into lines by baseline (`|b.y - y| <= size * 0.5`), insert a s
 - Vercel Analytics stays (`@vercel/analytics` in `package.json`, `src/App.tsx`).
 - `tsconfig.tsbuildinfo` is gitignored; never commit it.
 - Deploy target: Vercel static, `dist/` output, COOP/COEP headers from `vercel.json`.
+- **Compress never returns a larger file.** `pickSmaller()` in `src/lib/compress.ts` keeps the original unless a re-encode is strictly smaller; rasterising a text-only PDF multiplies its size, so this guard is not optional.

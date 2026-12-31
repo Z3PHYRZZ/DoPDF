@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Dropzone, FileChips, Button, ErrorNote, Field, Segmented } from '../components/ui'
 import { ToolLayout, useToolRun, ResultCard } from '../components/ToolShell'
-import { readBytes, loadPdfJs, canvasToJpegBytes, formatBytes, PDFDocument } from '../lib/pdf'
+import { readBytes, formatBytes } from '../lib/pdf'
+import { compressNote, pickSmaller, rasterisePdf, type CompressAttempt } from '../lib/compress'
 
 export default function CompressTool() {
   const [file, setFile] = useState<File | null>(null)
@@ -11,71 +12,57 @@ export default function CompressTool() {
 
   const presets = { low: 0.8, medium: 0.6, high: 0.35 } as const
 
-  const compressOnce = async (bytes: ArrayBuffer, quality: number): Promise<Uint8Array> => {
-    const doc = await loadPdfJs(bytes)
-    const out = await PDFDocument.create()
-    for (let i = 1; i <= doc.numPages; i++) {
-      const page = await doc.getPage(i)
-      const viewport = page.getViewport({ scale: 1.4 })
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.ceil(viewport.width)
-      canvas.height = Math.ceil(viewport.height)
-      const ctx = canvas.getContext('2d')!
-      ctx.fillStyle = '#fff'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-      await page.render({ canvasContext: ctx, viewport }).promise
-      const jpeg = await canvasToJpegBytes(canvas, quality)
-      const img = await out.embedJpg(jpeg)
-      const pdfPage = out.addPage([viewport.width / 1.4, viewport.height / 1.4])
-      pdfPage.drawImage(img, {
-        x: 0,
-        y: 0,
-        width: viewport.width / 1.4,
-        height: viewport.height / 1.4,
-      })
-    }
-    return await out.save({ useObjectStreams: true })
-  }
-
   const doRun = () =>
     run(async (setProgress) => {
       if (!file) throw new Error('Choose a PDF first.')
       const bytes = await readBytes(file)
-      let quality = presets[preset]
 
       if (targetMb) {
         const target = Number(targetMb) * 1024 * 1024
         if (!target) throw new Error('Target size must be a number (MB).')
-        // Binary search on quality for target size.
+        const attempts: CompressAttempt[] = []
         let lo = 0.15
         let hi = 0.85
-        let best: Uint8Array | null = null
         setProgress('Estimating size...')
         for (let iter = 0; iter < 5; iter++) {
-          const q = (lo + hi) / 2
-          const attempt = await compressOnce(bytes, q)
-          if (attempt.length <= target) {
-            best = attempt
-            lo = q
-          } else {
-            hi = q
-          }
+          const quality = (lo + hi) / 2
+          const attempt = await rasterisePdf(bytes, quality, (p, total) =>
+            setProgress(`Pass ${iter + 1} of 5 · page ${p}/${total}`),
+          )
+          attempts.push({ bytes: attempt, quality })
+          if (attempt.length <= target) lo = quality
+          else hi = quality
           setProgress(`Pass ${iter + 1}: ${formatBytes(attempt.length)}`)
         }
-        if (!best) throw new Error('Could not reach that size without making the text unreadable.')
+        const picked = pickSmaller(new Uint8Array(bytes), attempts)
+        // A target the source already meets needs no work at all.
+        if (bytes.byteLength <= target) {
+          return {
+            filename: 'compressed.pdf',
+            bytes: new Uint8Array(bytes),
+            note: `Already under ${formatBytes(target)}: the ${formatBytes(bytes.byteLength)} file is unchanged.`,
+          }
+        }
+        if (picked.keptOriginal) {
+          throw new Error(
+            `Could not reach ${formatBytes(target)}: re-encoding the ${formatBytes(bytes.byteLength)} file would make it larger, not smaller.`,
+          )
+        }
         return {
           filename: 'compressed.pdf',
-          bytes: best,
-          note: `${formatBytes(file.size)} → ${formatBytes(best.length)} at quality ${(lo * 100).toFixed(0)}%`,
+          bytes: picked.bytes,
+          note: compressNote(bytes.byteLength, picked.bytes.length, false, picked.quality),
         }
       }
 
+      const quality = presets[preset]
       setProgress('Re-encoding pages...')
-      const out = await compressOnce(bytes, quality)
+      const attempt = await rasterisePdf(bytes, quality, (p, total) => setProgress(`Re-encoding page ${p}/${total}...`))
+      const picked = pickSmaller(new Uint8Array(bytes), [{ bytes: attempt, quality }])
       return {
         filename: 'compressed.pdf',
-        bytes: out,
-        note: `${formatBytes(file.size)} → ${formatBytes(out.length)}`,
+        bytes: picked.bytes,
+        note: compressNote(bytes.byteLength, picked.bytes.length, picked.keptOriginal, quality),
       }
     })
 
@@ -109,13 +96,16 @@ export default function CompressTool() {
                   type="number"
                   step="0.1"
                   min="0.1"
-                  placeholder="e.g. 1.0"
+                  className="w-32 rounded-xl border border-taupe bg-canvas px-3 py-2 text-sm"
+                  placeholder="2.0"
                   value={targetMb}
                   onChange={(e) => setTargetMb(e.target.value)}
-                  className="w-full rounded-lg border border-taupe bg-lifted px-3 py-2 text-sm focus:border-signal focus:outline-none"
                 />
               </Field>
-              {progress && <p className="animate-pulse-soft text-sm text-clay">{progress}</p>}
+              <p className="rounded-xl border border-taupe bg-lifted p-3 text-sm text-slate">
+                Compression re-encodes each page as an image, so text becomes non-selectable. If
+                re-encoding would make the file bigger, the original is returned unchanged.
+              </p>
               {error && <ErrorNote message={error} />}
               <Button onClick={doRun} loading={running}>
                 Compress

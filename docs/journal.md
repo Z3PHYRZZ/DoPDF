@@ -117,3 +117,9 @@ Deploy to Vercel, run real-file smoke test in browser, then Phase 2.
 - **Legacy .ppt** always discloses text-only flattening; **.ods** rejected clearly instead of silently dumping cells; empty RTF warns.
 - Fixed `wrapRuns` prefixing 4 spaces to every monospace word token.
 - Verified on LibreOffice-generated fixtures vs LibreOffice reference: master.odt/master.rtf 3 pages Letter, deck.odp 3 pages 16:9, deck.ppt 3 pages with disclosure. Tests 338/338 (29 files), typecheck + build clean.
+
+## 2026-12-31 — Compress no longer inflates small PDFs
+- **Bug:** "Compress" always rasterised every page to JPEG at 1.4× scale and returned the result unconditionally. On an already-compact text PDF (6 KB, 6 pages) that produced a 909 KB file — a 151× inflation reported as success.
+- **Fix:** the decision moved into `src/lib/compress.ts`. `pickSmaller()` compares each candidate with the source and returns the original untouched when nothing is strictly smaller; `compressNote()` says so plainly ("Already compact: re-encoding would have made it larger, so the X file is unchanged"). Target-size mode refuses rather than upscales, and short-circuits when the source already meets the target.
+- **Verified live:** text-only 1.8 KB → 1.8 KB unchanged (both presets, and target 0.5 MB); image-heavy 506.5 KB → 124.3 KB at 35% (75% smaller); target 0.2 MB → 155.9 KB at 50%.
+- Tests 343/343 (30 files), typecheck, build and links clean.
